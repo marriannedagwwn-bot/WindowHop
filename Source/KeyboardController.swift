@@ -7,6 +7,7 @@ enum SwitcherAction {
 
 final class KeyboardController {
     var onAction: ((SwitcherAction) -> Void)?
+    var onClipboardArrow: ((Int) -> Bool)?
     var shortcutMode = "controlOption"
     var releaseBehavior = "focus"
     var isSearching = false
@@ -86,7 +87,10 @@ final class KeyboardController {
         if type == .keyUp { return consumed.remove(key) != nil }
         // Keep swallowing repeats from a held control key until its matching key-up,
         // even when releasing Option or confirming has already ended the chooser.
-        if type == .keyDown && !sessionActive && consumed.contains(key) { return true }
+        if type == .keyDown && !sessionActive && consumed.contains(key) {
+            if key == 125 || key == 126 { _ = onClipboardArrow?(key == 125 ? 1 : -1) }
+            return true
+        }
         if type == .flagsChanged {
             if sessionActive && releaseOnOptionUp && !flags.contains(releaseModifier) {
                 Diagnostics.log("shortcut.modifierReleased")
@@ -97,6 +101,14 @@ final class KeyboardController {
             return false
         }
         guard type == .keyDown else { return false }
+        // Some input sources omit the Fn/keypad flags Carbon expects for arrows.
+        // Accept plain arrows only while the non-key clipboard panel is browsing.
+        if !sessionActive, key == 125 || key == 126,
+           flags.intersection([.maskAlternate, .maskShift, .maskCommand, .maskControl]).isEmpty,
+           onClipboardArrow?(key == 125 ? 1 : -1) == true {
+            consumed.insert(key)
+            return true
+        }
         // A fresh Command shortcut belongs to the normal app, unless Command is
         // the chooser's currently held trigger. Text editing shortcuts stay local
         // to the search field and must never become destructive window actions.

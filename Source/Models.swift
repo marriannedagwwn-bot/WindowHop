@@ -40,7 +40,8 @@ final class AppPreferences {
         "windowScope": "all", "screenFilter": "all", "sortOrder": "recent", "groupByApp": false,
         "minimizedAtEnd": false, "hiddenAtEnd": false, "includeWindowlessApps": false,
         "excludedBundleIDs": [String](), "startAtLogin": false, "showMenuBarIcon": true,
-        "previewFocusedWindow": false, "displayDelay": 100
+        "previewFocusedWindow": false, "displayDelay": 100,
+        "clipboardEnabled": true, "clipboardPaste": true, "clipboardRetention": "8h"
     ]
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -78,6 +79,17 @@ final class AppPreferences {
     var showMenuBarIcon: Bool { get { defaults.bool(forKey: "showMenuBarIcon") } set { defaults.set(newValue, forKey: "showMenuBarIcon") } }
     var previewFocusedWindow: Bool { get { defaults.bool(forKey: "previewFocusedWindow") } set { defaults.set(newValue, forKey: "previewFocusedWindow") } }
     var displayDelay: Int { get { min(500, max(0, defaults.integer(forKey: "displayDelay"))) } set { defaults.set(min(500, max(0, newValue)), forKey: "displayDelay") } }
+
+    var clipboardEnabled: Bool { get { defaults.bool(forKey: "clipboardEnabled") } set { defaults.set(newValue, forKey: "clipboardEnabled") } }
+    var clipboardPaste: Bool { get { defaults.bool(forKey: "clipboardPaste") } set { defaults.set(newValue, forKey: "clipboardPaste") } }
+    var clipboardRetention: String { get { value("clipboardRetention", ["30m", "8h", "7d"]) } set { defaults.set(newValue, forKey: "clipboardRetention") } }
+    var clipboardLifetime: TimeInterval {
+        switch clipboardRetention {
+        case "30m": return 30 * 60
+        case "7d": return 7 * 86400
+        default: return 8 * 3600
+        }
+    }
 
     func exportData() throws -> Data {
         let settings = Self.registeredValues.mapValues { $0 }

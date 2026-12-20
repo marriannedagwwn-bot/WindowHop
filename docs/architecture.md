@@ -17,7 +17,12 @@ WindowHop 是一个运行于菜单栏的原生 macOS 应用。AppKit 管理应�
 | `Source/SelectionBackdrop.swift` | 中性毛玻璃选中背景与选择动画 |
 | `Source/ChooserPresentationAnimator.swift` | 列表呼出的淡入与弹簧位移 |
 | `Source/SelectionPreviewController.swift` | 所选窗口捕获图像的独立放大预览 |
-| `Source/SettingsController.swift` | 外观、控制、通用、例外四页设置 |
+| `Source/ClipboardHistory.swift` | 剪贴板变化检测、内容筛选、去重、过期和容量限制 |
+| `Source/ClipboardKeys.swift` | 注册 ⌥4 和浏览期间的临时快捷键 |
+| `Source/ClipboardView.swift` | 剪贴板列表、搜索和选中状态 |
+| `Source/ClipboardController.swift` | 面板显示、原窗口核对与复制粘贴 |
+| `Source/ClipboardSelfTest.swift` | 在独立剪贴板上验证内容与隐私规则 |
+| `Source/SettingsController.swift` | 外观、控制、剪贴板、通用、例外五页设置 |
 | `Source/DemoWindows.swift` | 示例窗口数据 |
 | `Source/SelfTest.swift` | 不操作系统窗口的规则回归检查 |
 | `Source/Diagnostics.swift` | 显式开启的开发诊断 |

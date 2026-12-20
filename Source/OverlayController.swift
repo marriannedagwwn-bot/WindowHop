@@ -12,6 +12,8 @@ final class OverlayController {
     var onSearchRequested: (() -> Void)?
     var onSearchChanged: ((String) -> Void)?
     var onEndSearch: (() -> Void)?
+    var onScopeChanged: ((String) -> Void)?
+    var onStyleChanged: ((String) -> Void)?
     var shortcutLabel = "⌃ ⌥ Tab"
     var releaseToSelect = true
     var presentationScreen: NSScreen?
@@ -52,6 +54,9 @@ final class OverlayController {
         model.dismiss = { [weak self] in self?.onDismiss?() }
         model.searchChanged = { [weak self] query in self?.onSearchChanged?(query) }
         model.endSearch = { [weak self] in self?.onEndSearch?() }
+        model.requestSearch = { [weak self] in self?.onSearchRequested?() }
+        model.scopeChanged = { [weak self] scope in self?.onScopeChanged?(scope) }
+        model.styleChanged = { [weak self] style in self?.onStyleChanged?(style) }
     }
 
     func configure(preferences: AppPreferences) {
@@ -62,6 +67,8 @@ final class OverlayController {
         model.titleDisplay = preferences.titleDisplay
         model.titleTruncation = preferences.titleTruncation
         model.showThumbnails = preferences.showThumbnails
+        model.activeScope = preferences.windowScope == "currentApp" ? "currentApp"
+            : (preferences.screenFilter == "current" ? "currentScreen" : "all")
         previewFocusedWindow = preferences.previewFocusedWindow
         themePreference = preferences.appearanceTheme
         screenPreference = preferences.panelScreen
@@ -69,6 +76,10 @@ final class OverlayController {
             applyAppearance()
             update(windows: model.windows, selected: model.selected)
         }
+    }
+
+    func setActiveScope(_ scope: String) {
+        model.activeScope = scope
     }
 
     func setSearch(active: Bool, query: String) {
@@ -294,7 +305,8 @@ final class OverlayController {
         let modernGlass: Bool
         if #available(macOS 26.0, *) { modernGlass = true } else { modernGlass = false }
         var available = screen.visibleFrame.size
-        if model.searchActive { available.height = max(180, available.height - 42) }
+        let chromeHeight = model.chromeExtraHeight
+        if chromeHeight > 0 { available.height = max(180, available.height - chromeHeight) }
         let screenNumber = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber
         let physicalWidth = screenNumber.map { CGDisplayScreenSize(CGDirectDisplayID($0.uint32Value)).width }
         return OverlayLayout(windowSizes: windows.map { $0.isWindowless ? CGSize(width: 128, height: 128) : $0.frame.size },
@@ -352,7 +364,7 @@ final class OverlayController {
 /// A transparent compositor boundary owns the final silhouette on both the
 /// frosted-material and Glass paths. Its path also matches SwiftUI's circular
 /// clip/stroke, so there is no second corner outline at the window rectangle.
-private final class ChooserSurfaceView: NSView {
+final class ChooserSurfaceView: NSView {
     var cornerRadius: CGFloat = 23 {
         didSet { if oldValue != cornerRadius { synchronizeContour() } }
     }
@@ -530,24 +542,41 @@ private final class OverlayModel: ObservableObject {
     @Published var layout = OverlayLayout()
     @Published var searchActive = false
     @Published var searchQuery = ""
-    var panelSize: CGSize { CGSize(width: max(searchActive ? 320 : 0, layout.size.width),
-                                  height: layout.size.height + (searchActive ? 42 : 0)) }
+    @Published var activeScope = "all"
+    var chromeExtraHeight: CGFloat {
+        if style == "thumbnails" { return 86 }
+        if style == "titles" { return 102 }
+        return searchActive ? 46 : 0
+    }
+    var panelSize: CGSize {
+        let minWidth: CGFloat
+        if style == "thumbnails" { minWidth = 540 }
+        else if style == "titles" { minWidth = 420 }
+        else { minWidth = searchActive ? 340 : 0 }
+        return CGSize(width: max(minWidth, layout.size.width),
+                      height: layout.size.height + chromeExtraHeight)
+    }
     var panelCornerRadius: CGFloat {
         if #available(macOS 26.0, *) {
-            if style == "thumbnails" { return 43 }
-            if style == "icons" { return layout.resolvedSize == "small" ? 50 : (layout.resolvedSize == "large" ? 75 : 55) }
+            if style == "thumbnails" { return 28 }
+            if style == "icons" { return layout.resolvedSize == "small" ? 32 : (layout.resolvedSize == "large" ? 44 : 36) }
+            return 24
         }
-        return 23
+        return style == "icons" ? 26 : 22
     }
     var cellCornerRadius: CGFloat {
         if #available(macOS 26.0, *) {
-            if style == "thumbnails" { return 18 }
-            if style == "icons" { return layout.resolvedSize == "small" ? 24 : (layout.resolvedSize == "large" ? 45 : 35) }
+            if style == "thumbnails" { return 15 }
+            if style == "icons" { return layout.resolvedSize == "small" ? 20 : (layout.resolvedSize == "large" ? 30 : 24) }
+            return 11
         }
-        return 10
+        return style == "thumbnails" ? 13 : (style == "icons" ? 18 : 10)
     }
     var searchChanged: ((String) -> Void)?
     var endSearch: (() -> Void)?
+    var requestSearch: (() -> Void)?
+    var scopeChanged: ((String) -> Void)?
+    var styleChanged: ((String) -> Void)?
     var activate: ((Int) -> Void)?
     var hover: ((Int) -> Void)?
     var windowAction: ((Int, WindowAction) -> Void)?
@@ -556,8 +585,10 @@ private final class OverlayModel: ObservableObject {
 
 /// Native field editing is needed in a nonactivating panel: SwiftUI's focus
 /// state can update without making the AppKit field editor the first responder.
-private struct NativeSwitcherSearchField: NSViewRepresentable {
+struct NativeSwitcherSearchField: NSViewRepresentable {
     var query: String
+    var placeholder = "搜索应用或窗口"
+    var fontSize: CGFloat = 14
     var onChange: (String) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(onChange: onChange) }
@@ -570,12 +601,12 @@ private struct NativeSwitcherSearchField: NSViewRepresentable {
         field.isBordered = false
         field.drawsBackground = false
         field.focusRingType = .none
-        field.font = .systemFont(ofSize: 14)
+        field.font = .systemFont(ofSize: fontSize)
         field.textColor = .labelColor
-        field.placeholderString = "搜索应用或窗口"
+        field.placeholderString = placeholder
         field.cell?.usesSingleLineMode = true
         field.cell?.isScrollable = true
-        field.setAccessibilityLabel("搜索应用或窗口")
+        field.setAccessibilityLabel(placeholder)
         field.setContentHuggingPriority(.defaultLow, for: .horizontal)
         field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         field.stringValue = query
@@ -655,7 +686,7 @@ private struct NativeSwitcherSearchField: NSViewRepresentable {
     }
 }
 
-private final class SearchInputField: NSTextField {
+final class SearchInputField: NSTextField {
     var onWindowReady: ((SearchInputField) -> Void)?
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
@@ -670,25 +701,252 @@ private struct WindowOverlayView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if model.searchActive { searchBar }
+            if model.style == "thumbnails" {
+                thumbnailHeaderBar
+                hairlineDivider
+            } else if model.style == "titles" {
+                titlesHeaderBar
+                hairlineDivider
+                titlesSectionHeader
+            } else if model.searchActive {
+                searchBar
+            }
             grid
+            if model.style == "thumbnails" {
+                hairlineDivider
+                thumbnailFooterBar
+            } else if model.style == "titles" {
+                hairlineDivider
+                titlesFooterBar
+            }
         }
         .frame(width: model.panelSize.width, height: model.panelSize.height)
         .background(reduceTransparency ? Color(nsColor: .windowBackgroundColor) : .clear)
         .clipShape(RoundedRectangle(cornerRadius: model.panelCornerRadius, style: .circular))
         .overlay {
-            RoundedRectangle(cornerRadius: model.panelCornerRadius, style: .circular)
-                .strokeBorder(model.isDark ? .white.opacity(0.16) : .black.opacity(0.12), lineWidth: 0.5)
-                .allowsHitTesting(false)
+            GlassPanelBorder(cornerRadius: model.panelCornerRadius, isDark: model.isDark, circular: true)
         }
         .overlay(alignment: .bottom) {
-            if model.isDemo && model.style != "icons" {
-                Text("界面演示").font(.system(size: 9)).foregroundStyle(.secondary)
-                    .padding(.bottom, 3).allowsHitTesting(false)
+            if model.isDemo && model.style == "icons" {
+                EmptyView()
             }
         }
         .environment(\.colorScheme, model.isDark ? .dark : .light)
         .onExitCommand { if model.searchActive { model.endSearch?() } else { model.dismiss?() } }
+    }
+
+    private var hairlineDivider: some View {
+        Rectangle()
+            .fill(model.isDark ? Color.white.opacity(0.09) : Color.black.opacity(0.08))
+            .frame(height: 0.5)
+    }
+
+    private var thumbnailHeaderBar: some View {
+        HStack(spacing: 12) {
+            // Left: Search pill or active search field
+            HStack(spacing: 7) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(.secondary)
+                if model.searchActive {
+                    NativeSwitcherSearchField(query: model.searchQuery, placeholder: "搜索窗口…", fontSize: 13) { query in
+                        model.searchQuery = query
+                        model.searchChanged?(query)
+                    }
+                    .frame(height: 20)
+                    if !model.searchQuery.isEmpty {
+                        Button { model.searchQuery = ""; model.searchChanged?("") } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.system(size: 12))
+                                .foregroundStyle(.secondary)
+                        }.buttonStyle(.plain).accessibilityLabel("清空搜索")
+                    }
+                } else {
+                    Button { model.requestSearch?() } label: {
+                        HStack(spacing: 6) {
+                            Text("搜索窗口…")
+                                .font(.system(size: 12.5))
+                                .foregroundStyle(.secondary)
+                            Spacer(minLength: 4)
+                            KeycapBadge(text: "S", isDark: model.isDark, size: 10)
+                        }
+                        .contentShape(Rectangle())
+                    }.buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 10)
+            .frame(width: min(210, max(145, model.panelSize.width * 0.24)), height: 28)
+            .background(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(model.isDark ? Color.white.opacity(model.searchActive ? 0.11 : 0.06)
+                                       : Color.black.opacity(model.searchActive ? 0.08 : 0.045))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(model.isDark ? Color.white.opacity(model.searchActive ? 0.22 : 0.10)
+                                               : Color.black.opacity(model.searchActive ? 0.16 : 0.08),
+                                  lineWidth: 0.6)
+            )
+
+            Spacer(minLength: 4)
+
+            // Center: Segmented scope capsule
+            HStack(spacing: 2) {
+                scopePill("全部窗口", id: "all")
+                scopePill("当前应用", id: "currentApp")
+                scopePill("当前屏幕", id: "currentScreen")
+            }
+            .padding(3)
+            .background(
+                Capsule(style: .continuous)
+                    .fill(model.isDark ? Color.white.opacity(0.07) : Color.black.opacity(0.055))
+            )
+            .overlay(
+                Capsule(style: .continuous)
+                    .strokeBorder(model.isDark ? Color.white.opacity(0.10) : Color.black.opacity(0.07), lineWidth: 0.5)
+            )
+
+            Spacer(minLength: 4)
+
+            // Right: Style quick switcher
+            HStack(spacing: 2) {
+                styleIcon("square.grid.2x2", id: "thumbnails", help: "缩略图模式")
+                styleIcon("app.badge", id: "icons", help: "应用图标模式")
+                styleIcon("list.bullet", id: "titles", help: "窗口标题模式")
+            }
+            .padding(3)
+            .background(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(model.isDark ? Color.white.opacity(0.07) : Color.black.opacity(0.055))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(model.isDark ? Color.white.opacity(0.10) : Color.black.opacity(0.07), lineWidth: 0.5)
+            )
+        }
+        .padding(.horizontal, max(16, model.layout.padding))
+        .frame(height: 47.5)
+    }
+
+    private func scopePill(_ title: String, id: String) -> some View {
+        let active = model.activeScope == id
+        return Button { model.scopeChanged?(id) } label: {
+            Text(title)
+                .font(.system(size: 11.5, weight: active ? .semibold : .medium))
+                .foregroundStyle(active ? (model.isDark ? Color.black.opacity(0.88) : Color.primary)
+                                        : Color.secondary)
+                .padding(.horizontal, 10)
+                .frame(height: 22)
+                .background(
+                    Capsule(style: .continuous)
+                        .fill(active ? (model.isDark ? Color.white.opacity(0.92) : Color.white.opacity(0.92)) : Color.clear)
+                )
+                .shadow(color: active ? Color.black.opacity(model.isDark ? 0.18 : 0.08) : .clear, radius: 2, y: 1)
+                .contentShape(Capsule())
+        }.buttonStyle(.plain)
+    }
+
+    private func styleIcon(_ symbol: String, id: String, help: String) -> some View {
+        let active = model.style == id
+        return Button { model.styleChanged?(id) } label: {
+            Image(systemName: symbol)
+                .font(.system(size: 11.5, weight: active ? .semibold : .regular))
+                .foregroundStyle(active ? .primary : .secondary)
+                .frame(width: 24, height: 22)
+                .background(
+                    RoundedRectangle(cornerRadius: 5.5, style: .continuous)
+                        .fill(active ? (model.isDark ? Color.white.opacity(0.16) : Color.white.opacity(0.85)) : Color.clear)
+                )
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(help)
+        .accessibilityLabel(help)
+    }
+
+    private var thumbnailFooterBar: some View {
+        HStack(spacing: 14) {
+            legendItem("Tab", "切换")
+            legendItem("↑↓", "移动")
+            legendItem("S", "搜索")
+            if model.panelSize.width >= 620 {
+                legendItem("W", "关闭")
+                legendItem("M", "最小化")
+            }
+            legendItem("↵", "聚焦")
+            legendItem("Esc", "取消")
+        }
+        .frame(maxWidth: .infinity)
+        .frame(height: 37.5)
+    }
+
+    private var titlesHeaderBar: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 14, weight: .medium))
+                .foregroundStyle(.secondary)
+            if model.searchActive {
+                NativeSwitcherSearchField(query: model.searchQuery, placeholder: "搜索窗口或应用…", fontSize: 15) { query in
+                    model.searchQuery = query
+                    model.searchChanged?(query)
+                }
+                .frame(maxWidth: .infinity)
+                .frame(height: 22)
+                if !model.searchQuery.isEmpty {
+                    Button { model.searchQuery = ""; model.searchChanged?("") } label: {
+                        Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                    }.buttonStyle(.plain).accessibilityLabel("清空搜索")
+                }
+            } else {
+                Button { model.requestSearch?() } label: {
+                    HStack {
+                        Text("搜索窗口或应用…")
+                            .font(.system(size: 15))
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        KeycapBadge(text: "S", isDark: model.isDark, size: 11)
+                    }.contentShape(Rectangle())
+                }.buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, max(16, model.layout.padding))
+        .frame(height: 47.5)
+    }
+
+    private var titlesSectionHeader: some View {
+        HStack {
+            Text(model.searchActive && !model.searchQuery.isEmpty ? "匹配结果" : "最近窗口")
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(.secondary)
+            Spacer()
+            Text("\(model.windows.count) 个窗口")
+                .font(.system(size: 10.5))
+                .monospacedDigit()
+                .foregroundStyle(.tertiary)
+        }
+        .padding(.horizontal, max(16, model.layout.padding))
+        .frame(height: 22)
+    }
+
+    private var titlesFooterBar: some View {
+        HStack(spacing: 12) {
+            legendItem("Tab", "下一个")
+            legendItem("↵", "切换")
+            legendItem("W", "关闭")
+            Spacer()
+            legendItem("Esc", "关闭")
+        }
+        .padding(.horizontal, max(16, model.layout.padding))
+        .frame(height: 31.5)
+    }
+
+    private func legendItem(_ key: String, _ label: String) -> some View {
+        HStack(spacing: 5) {
+            KeycapBadge(text: key, isDark: model.isDark, size: 10)
+            Text(label)
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+        }
     }
 
     private var searchBar: some View {
@@ -708,8 +966,15 @@ private struct WindowOverlayView: View {
         }
         .font(.system(size: 14))
         .padding(.horizontal, 12)
-        .frame(height: 30)
-        .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 7))
+        .frame(height: 32)
+        .background(
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .fill(model.isDark ? Color.white.opacity(0.08) : Color.black.opacity(0.055))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .strokeBorder(model.isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.10), lineWidth: 0.6)
+        )
         .padding(.horizontal, model.layout.padding)
         .padding(.top, 12)
     }
@@ -790,10 +1055,15 @@ private struct WindowTile: View {
             .accessibilityLabel(accessibilityLabel)
             .accessibilityAddTraits(selected ? [.isSelected] : [])
             .help("\(window.appName)：\(window.title)")
-            if model.style == "thumbnails", model.showWindowControls, hovering {
-                windowControls
-                    .padding(.leading, controlOriginX)
-                    .padding(.top, layout.edgeInset + max(layout.iconSize, ceil(layout.fontSize * 1.3)) + 7)
+            if model.style == "thumbnails", model.showWindowControls, (selected || hovering) {
+                HStack(spacing: 4) {
+                    ForEach(quickActionControls, id: \.rawValue) { action in
+                        keycapActionButton(action)
+                    }
+                }
+                .padding(.trailing, layout.edgeInset + 6)
+                .padding(.top, layout.edgeInset + max(layout.iconSize, ceil(layout.fontSize * 1.3)) + 10)
+                .frame(width: tile.frame.width, alignment: .trailing)
             }
         }
         .onHover { inside in
@@ -814,33 +1084,68 @@ private struct WindowTile: View {
     @ViewBuilder private var tileContents: some View {
         if model.style == "icons" {
             VStack(spacing: 10) {
-                appIcon(size: layout.iconSize)
-                    .frame(width: tile.frame.width, height: layout.iconSize + layout.edgeInset * 2)
+                ZStack(alignment: .bottom) {
+                    appIcon(size: layout.iconSize)
+                        .frame(width: tile.frame.width, height: layout.iconSize + layout.edgeInset * 2)
+                    if selected {
+                        Circle()
+                            .fill(model.isDark ? Color.white.opacity(0.75) : Color.black.opacity(0.45))
+                            .frame(width: 4, height: 4)
+                            .padding(.bottom, 2)
+                    }
+                }
                 Text(displayTitle)
-                    .font(.system(size: layout.fontSize)).lineLimit(1).truncationMode(truncation)
-                    .foregroundStyle(model.isDark ? .white.opacity(0.85) : .black.opacity(0.8))
+                    .font(.system(size: layout.fontSize, weight: .medium)).lineLimit(1).truncationMode(truncation)
+                    .foregroundStyle(model.isDark ? .white.opacity(0.90) : .black.opacity(0.84))
                     .opacity(selected || hovering ? 1 : 0)
                     .frame(width: layout.iconTitleFrame(for: tile.index).width)
                     .offset(x: layout.iconTitleFrame(for: tile.index).midX - tile.frame.midX)
                     .frame(width: tile.frame.width)
             }
-        } else {
-            VStack(alignment: .leading, spacing: 5) {
-                HStack(spacing: 2) {
-                    appIcon(size: layout.iconSize)
+        } else if model.style == "titles" {
+            HStack(spacing: 10) {
+                appIcon(size: layout.iconSize)
+                HStack(spacing: 6) {
                     Text(displayTitle)
-                        .font(.system(size: layout.fontSize)).lineLimit(1).truncationMode(truncation)
-                        .foregroundStyle(model.isDark ? .white.opacity(0.85) : .black.opacity(0.8))
+                        .font(.system(size: layout.fontSize, weight: selected ? .semibold : .medium))
+                        .lineLimit(1).truncationMode(truncation)
+                        .foregroundStyle(model.isDark ? .white.opacity(0.92) : .black.opacity(0.86))
+                    if model.titleDisplay == "window", !window.appName.isEmpty, window.appName != displayTitle {
+                        Text("· \(window.appName)")
+                            .font(.system(size: max(11, layout.fontSize - 2)))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                }
+                Spacer(minLength: 6)
+                statusIcons
+                if selected {
+                    KeycapBadge(text: "↵ 切换", isDark: model.isDark, size: 10, highlighted: true)
+                } else if hovering && model.showWindowControls {
+                    HStack(spacing: 3) {
+                        KeycapBadge(text: "W", isDark: model.isDark, size: 10)
+                        KeycapBadge(text: "M", isDark: model.isDark, size: 10)
+                    }
+                }
+            }
+            .padding(.horizontal, layout.edgeInset + 5)
+            .padding(.vertical, layout.edgeInset)
+        } else {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 6) {
+                    appIcon(size: min(layout.iconSize, 20))
+                    Text(displayTitle)
+                        .font(.system(size: layout.fontSize - 0.5, weight: selected ? .semibold : .medium))
+                        .lineLimit(1).truncationMode(truncation)
+                        .foregroundStyle(model.isDark ? .white.opacity(0.92) : .black.opacity(0.85))
                     Spacer(minLength: 0)
                     statusIcons
                 }
                 .frame(height: max(layout.iconSize, ceil(layout.fontSize * 1.3)))
-                if model.style == "thumbnails" {
-                    thumbnail
-                        .frame(width: tile.frame.width - layout.edgeInset * 2,
-                               height: max(0, tile.frame.height - layout.edgeInset * 2 - max(layout.iconSize, ceil(layout.fontSize * 1.3)) - 5),
-                               alignment: .top)
-                }
+                thumbnail
+                    .frame(width: tile.frame.width - layout.edgeInset * 2,
+                           height: max(0, tile.frame.height - layout.edgeInset * 2 - max(layout.iconSize, ceil(layout.fontSize * 1.3)) - 6),
+                           alignment: .top)
             }
             .padding(layout.edgeInset)
         }
@@ -850,13 +1155,49 @@ private struct WindowTile: View {
         if model.showThumbnails, let image = window.thumbnail {
             Image(nsImage: image).resizable().aspectRatio(contentMode: .fit)
                 .frame(width: tile.previewSize.width, height: tile.previewSize.height)
-                .clipShape(RoundedRectangle(cornerRadius: 3))
-                .shadow(color: .black.opacity(model.isDark ? 0.35 : 0.20), radius: 1, y: 1)
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .strokeBorder(model.isDark ? Color.white.opacity(0.12) : Color.black.opacity(0.08), lineWidth: 0.6)
+                )
+                .shadow(color: .black.opacity(model.isDark ? 0.35 : 0.16), radius: 4, y: 2)
         } else {
             appIcon(size: min(82, tile.previewSize.width, tile.previewSize.height))
                 .opacity(window.isHidden ? 0.5 : 0.85)
                 .frame(width: tile.previewSize.width, height: tile.previewSize.height)
         }
+    }
+
+    private var quickActionControls: [WindowAction] {
+        [.close, .minimize, .fullscreen].filter { model.isDemo || $0.canApply(to: window) }
+    }
+
+    private func keycapActionButton(_ action: WindowAction) -> some View {
+        let key: String
+        switch action {
+        case .close: key = "W"
+        case .minimize: key = "M"
+        case .fullscreen: key = "F"
+        default: key = "Q"
+        }
+        return Button { model.windowAction?(tile.index, action) } label: {
+            Text(key)
+                .font(.system(size: 10, weight: .semibold, design: .rounded))
+                .foregroundStyle(.white.opacity(0.92))
+                .frame(width: 20, height: 20)
+                .background(
+                    RoundedRectangle(cornerRadius: 5.5, style: .continuous)
+                        .fill(Color.black.opacity(0.58))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 5.5, style: .continuous)
+                        .strokeBorder(Color.white.opacity(0.22), lineWidth: 0.6)
+                )
+        }
+        .buttonStyle(.plain)
+        .disabled(model.isDemo || !action.canApply(to: window))
+        .accessibilityLabel("\(actionLabel(action))：\(window.title)")
+        .help(actionLabel(action))
     }
 
     @ViewBuilder private var statusIcons: some View {

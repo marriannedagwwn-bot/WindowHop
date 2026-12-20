@@ -224,6 +224,12 @@ final class WindowCatalog {
                       width: screen.frame.width, height: screen.frame.height)
     }
 
+    private static func titlesCompatible(_ lhs: String, _ rhs: String) -> Bool {
+        if lhs.isEmpty || rhs.isEmpty || lhs == rhs { return true }
+        return lhs.hasPrefix(rhs) || rhs.hasPrefix(lhs)
+            || lhs.localizedStandardContains(rhs) || rhs.localizedStandardContains(lhs)
+    }
+
     // Public AX does not expose a CGWindowID. Reject ambiguous matches instead of showing a different window's contents.
     static func match(pid: pid_t, title: String, frame: CGRect, descriptions: [[String: Any]],
                       normalLayerOnly: Bool = true) -> (index: Int, entry: [String: Any])? {
@@ -236,7 +242,15 @@ final class WindowCatalog {
             let distance = abs(rect.minX-frame.minX) + abs(rect.minY-frame.minY) + abs(rect.width-frame.width) + abs(rect.height-frame.height)
             guard distance < 24 else { continue }
             let cgTitle = Self.singleLine(entry[kCGWindowName as String] as? String ?? "")
-            let score = distance + ((!title.isEmpty && !cgTitle.isEmpty && cgTitle != title) ? 1000 : 0)
+            let titlePenalty: CGFloat
+            if title.isEmpty || cgTitle.isEmpty || cgTitle == title {
+                titlePenalty = 0
+            } else if titlesCompatible(title, cgTitle) {
+                titlePenalty = 1
+            } else {
+                titlePenalty = 1000
+            }
+            let score = distance + titlePenalty
             candidates.append((index, entry, score))
         }
         candidates.sort { $0.2 < $1.2 }
@@ -592,14 +606,20 @@ final class ThumbnailLoader {
     }
     private var cache: [String: CachedThumbnail] = [:]
     func cancel() { task?.cancel(); task = nil }
-    func load(_ windows: [WindowRecord], highResolution: Bool = false, changed: @escaping () -> Void) {
+    func load(_ windows: [WindowRecord], highResolution: Bool = false, priorityIndex: Int = 0, changed: @escaping () -> Void) {
         cancel()
         guard AppPermissions.screenRecording else { return }
+        let orderedWindows: [WindowRecord]
+        if windows.indices.contains(priorityIndex), priorityIndex > 0 {
+            orderedWindows = [windows[priorityIndex]] + windows.enumerated().compactMap { $0.offset == priorityIndex ? nil : $0.element }
+        } else {
+            orderedWindows = windows
+        }
         task = Task { @MainActor in
             let cutoff = Date().addingTimeInterval(-600)
             cache = cache.filter { $0.value.date > cutoff }
             var restoredFromCache = false
-            for window in windows {
+            for window in orderedWindows {
                 if let cached = cache[window.id], cached.windowID == window.windowID,
                    cached.frame == window.frame, cached.title == window.title {
                     window.thumbnail = cached.image
@@ -609,7 +629,7 @@ final class ThumbnailLoader {
             if restoredFromCache { changed() }
             do {
                 let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: false)
-                for window in windows {
+                for window in orderedWindows {
                     if Task.isCancelled { return }
                     guard !window.isMinimized, let id = window.windowID,
                           let source = content.windows.first(where: { $0.windowID == id && $0.owningApplication?.processID == window.pid }) else { continue }

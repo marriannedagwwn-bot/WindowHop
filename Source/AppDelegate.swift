@@ -1,5 +1,20 @@
 import AppKit
+import Carbon
 import ServiceManagement
+
+enum SettingsPresentation {
+    // SMAppService launches the main app with a marked Apple event, not CLI arguments.
+    static func isAutomatic(_ event: NSAppleEventDescriptor?) -> Bool {
+        guard let event, event.eventClass == kCoreEventClass,
+              event.eventID == kAEOpenApplication || event.eventID == kAEReopenApplication,
+              let reason = event.paramDescriptor(forKeyword: keyAEPropData)?.enumCodeValue else { return false }
+        return reason == keyAELaunchedAsLogInItem || reason == keyAELaunchedAsServiceItem
+    }
+
+    static func onLaunch(arguments: [String], event: NSAppleEventDescriptor?) -> Bool {
+        !arguments.contains("--background") && !isAutomatic(event)
+    }
+}
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let preferences: AppPreferences
@@ -7,6 +22,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let thumbnails = ThumbnailLoader()
     private let keyboard = KeyboardController()
     private let overlay = OverlayController()
+    private lazy var clipboard = ClipboardController(preferences: preferences)
+    private var clipboardObservers: [NSObjectProtocol] = []
     private lazy var settings = SettingsController(preferences: preferences)
     private var statusItem: NSStatusItem!
     private var timer: Timer?
@@ -47,6 +64,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // Read the launch event before configuring the status item and any nested event handling.
+        let launchEvent = NSAppleEventManager.shared().currentAppleEvent
         NSApp.setActivationPolicy(.accessory)
         let args = CommandLine.arguments
         if args.contains("--self-test") { SelfTest.run(); return }
@@ -75,6 +94,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         overlay.onSearchRequested = { [weak self] in self?.enterSearch() }
         overlay.onSearchChanged = { [weak self] query in self?.updateSearch(query) }
         overlay.onEndSearch = { [weak self] in self?.endSearch() }
+        overlay.onStyleChanged = { [weak self] style in
+            guard let self else { return }
+            self.preferences.appearanceStyle = style
+            self.overlay.configure(preferences: self.preferences)
+            self.settings.refresh()
+        }
+        overlay.onScopeChanged = { [weak self] scope in
+            guard let self else { return }
+            switch scope {
+            case "currentApp":
+                self.preferences.windowScope = "currentApp"
+                self.preferences.screenFilter = "all"
+            case "currentScreen":
+                self.preferences.windowScope = "all"
+                self.preferences.screenFilter = "current"
+            default:
+                self.preferences.windowScope = "all"
+                self.preferences.screenFilter = "all"
+            }
+            self.overlay.setActiveScope(scope)
+            self.settings.refresh()
+            if self.overlay.isVisible && !self.demo {
+                self.begin(delta: 0, currentAppOnly: scope == "currentApp")
+            }
+        }
         settings.onPreview = { [weak self] in self?.showDemo() }
         settings.onOpenWindows = { [weak self] in self?.openList() }
         settings.onReconnectKeyboard = { [weak self] in
@@ -84,7 +128,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         settings.onPreferencesChanged = { [weak self] in
             guard let self else { return }
             let previewing = self.overlay.isVisible && self.demo
-            self.cancel(); self.refreshPermissions(); self.syncLaunchAtLogin()
+            self.cancel(); self.clipboard.configure(); self.refreshPermissions(); self.syncLaunchAtLogin()
             if previewing { self.showDemo() }
         }
         keyboard.onAction = { [weak self] action in self?.handle(action) }
@@ -114,6 +158,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             return
         }
+        keyboard.onClipboardArrow = { [weak self] delta in self?.clipboard.moveIfBrowsing(delta) ?? false }
+        clipboard.onToggle = { [weak self] in self?.toggleClipboard() }
+        clipboard.configure()
+        for name in [NSWorkspace.screensDidSleepNotification, NSWorkspace.activeSpaceDidChangeNotification,
+                     NSWorkspace.sessionDidResignActiveNotification, NSWorkspace.didActivateApplicationNotification] {
+            clipboardObservers.append(NSWorkspace.shared.notificationCenter.addObserver(forName: name,
+                object: nil, queue: .main) { [weak self] _ in self?.clipboard.hide() })
+        }
         refreshPermissions()
         observation = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] _ in
             guard let self else { return }
@@ -137,7 +189,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         catalog.noteFrontmost()
         timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in self?.refreshPermissions() }
-        if !args.contains("--background") || !AppPermissions.accessibility { settings.show() }
+        if SettingsPresentation.onLaunch(arguments: args, event: launchEvent) { settings.show() }
     }
 
     private func rememberExternalApplication() {
@@ -178,6 +230,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             keyboard.stop()
             if loading || (overlay.isVisible && !demo) { cancel() }
         }
+        settings.clipboardStatus = !preferences.clipboardEnabled ? "已停止记录，⌥4 已释放" :
+            (clipboard.shortcutAvailable ? "⌥4 已就绪" : "⌥4 已被占用，请从菜单栏打开剪贴板")
         settings.shortcutStatus = !AppPermissions.accessibility ? "需要辅助功能权限" :
             (keyboard.isRunning ? "已就绪 · \(preferences.shortcutLabel)" : "未连接，请重新连接或重新打开应用")
         if Diagnostics.enabled && Date().timeIntervalSince(lastHealthTrace) >= 10 {
@@ -205,6 +259,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(.separator())
         for (title, selector, key) in [("打开窗口列表", #selector(openList), ""), ("当前应用的窗口", #selector(openCurrentAppList), ""), ("设置…", #selector(openSettings), ","), ("外观预览", #selector(preview), "")] {
             let item = menu.addItem(withTitle: title, action: selector, keyEquivalent: key); item.target = self
+        }
+        if preferences.clipboardEnabled {
+            let title = clipboard.shortcutAvailable ? "剪贴板历史    ⌥4" : "剪贴板历史（⌥4 已被占用）"
+            let item = menu.insertItem(withTitle: title, action: #selector(toggleClipboard), keyEquivalent: "", at: menu.numberOfItems - 2)
+            item.target = self
         }
         menu.addItem(.separator())
         let quit = menu.addItem(withTitle: "退出跃窗", action: #selector(quit), keyEquivalent: "q"); quit.target = self
@@ -235,6 +294,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         overlay.update(windows: windows, selected: selected)
     }
     private func begin(delta: Int, currentAppOnly: Bool = false) {
+        clipboard.hide()
         Diagnostics.log("chooser.begin delta=\(delta) currentApp=\(currentAppOnly)")
         guard AppPermissions.accessibility else { settings.show(); return }
         rememberExternalApplication()
@@ -283,7 +343,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
     private func loadThumbnails(token: Int) {
         if (preferences.showThumbnails && preferences.appearanceStyle == "thumbnails") || preferences.previewFocusedWindow {
-            thumbnails.load(allWindows, highResolution: preferences.previewFocusedWindow) { [weak self] in
+            thumbnails.load(allWindows, highResolution: preferences.previewFocusedWindow, priorityIndex: selected) { [weak self] in
                 guard let self, token == self.generation, self.overlay.isVisible else { return }
                 self.overlay.update(windows: self.windows, selected: self.selected)
             }
@@ -414,6 +474,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
     private func cancel() {
+        clipboard.hide()
         stopFocusMonitoring()
         generation += 1; loading = false; pendingCommit = false; pendingSearch = false
         windowActionGeneration = nil; windowActionSerial += 1
@@ -448,17 +509,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
            let screen = screens.max(by: { quartzFrame($0).intersection(frame).width * quartzFrame($0).intersection(frame).height < quartzFrame($1).intersection(frame).width * quartzFrame($1).intersection(frame).height }) { return screen }
         return NSScreen.main ?? screens.first
     }
+    @objc private func toggleClipboard() {
+        guard preferences.clipboardEnabled else { return }
+        let wasOpen = clipboard.isVisible
+        cancel()
+        if !wasOpen {
+            rememberExternalApplication()
+            clipboard.show(on: presentationScreen())
+        }
+    }
     @objc private func openSettings() { cancel(); settings.show() }
     @objc private func openList() { keyboard.openSessionFromMenu(); begin(delta: 0) }
     @objc private func openCurrentAppList() { keyboard.openSessionFromMenu(); begin(delta: 0, currentAppOnly: true) }
     @objc private func preview() { showDemo() }
     @objc private func quit() { NSApp.terminate(nil) }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        guard !SettingsPresentation.isAutomatic(NSAppleEventManager.shared().currentAppleEvent) else { return false }
         openSettings(); return true
     }
     func menuWillOpen(_ menu: NSMenu) { menuTracking = true }
     func menuDidClose(_ menu: NSMenu) { menuTracking = false }
     func applicationWillTerminate(_ notification: Notification) {
+        for observer in clipboardObservers { NSWorkspace.shared.notificationCenter.removeObserver(observer) }
         stopFocusMonitoring()
         timer?.invalidate(); keyboard.stop(); thumbnails.cancel(); catalog.cancelFocus()
         if let observation { NSWorkspace.shared.notificationCenter.removeObserver(observation) }

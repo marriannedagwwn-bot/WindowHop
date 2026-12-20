@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import Carbon
 
 enum SelfTest {
     /// Pure regression checks. No event is posted, no event tap is started, and
@@ -12,6 +13,27 @@ enum SelfTest {
             else { failed += 1; fputs("FAIL: \(message)\n", stderr) }
         }
 
+        func launchEvent(_ reason: OSType?, id: AEEventID = kAEOpenApplication) -> NSAppleEventDescriptor {
+            let event = NSAppleEventDescriptor(eventClass: kCoreEventClass, eventID: id,
+                targetDescriptor: nil, returnID: AEReturnID(kAutoGenerateReturnID),
+                transactionID: AETransactionID(kAnyTransactionID))
+            if let reason { event.setParam(NSAppleEventDescriptor(enumCode: reason), forKeyword: keyAEPropData) }
+            return event
+        }
+        check(!SettingsPresentation.onLaunch(arguments: [], event: launchEvent(keyAELaunchedAsLogInItem)),
+              "SMAppService login launch without arguments stays silent")
+        check(!SettingsPresentation.onLaunch(arguments: [], event: launchEvent(keyAELaunchedAsServiceItem)),
+              "automatic service launch stays silent")
+        check(!SettingsPresentation.onLaunch(arguments: ["--background"], event: launchEvent(nil)),
+              "explicit background launch stays silent")
+        check(SettingsPresentation.onLaunch(arguments: [], event: launchEvent(nil)),
+              "manual cold launch shows settings")
+        check(SettingsPresentation.onLaunch(arguments: [], event: nil), "direct manual launch shows settings")
+        check(!SettingsPresentation.isAutomatic(launchEvent(nil, id: kAEReopenApplication)),
+              "manual reopen still shows settings")
+        check(SettingsPresentation.isAutomatic(launchEvent(keyAELaunchedAsLogInItem, id: kAEReopenApplication)),
+              "automatic login reopen stays silent")
+
         check(SelectionMath.moved(0, by: -1, count: 3) == 2, "reverse wraps")
         check(SelectionMath.moved(1, by: 12, count: 3) == 1, "repeat wraps")
         check(SelectionMath.moved(0, by: 1, count: 0) == 0, "empty selection remains safe")
@@ -23,6 +45,10 @@ enum SelfTest {
         check(WindowCatalog.match(pid: 124, title: "A", frame: rect, descriptions: [entry]) == nil, "reject another process")
         check(WindowCatalog.match(pid: 123, title: "A", frame: rect, descriptions: [entry, entry]) == nil, "reject ambiguous windows")
         check(WindowCatalog.match(pid: 123, title: "B", frame: rect, descriptions: [entry]) == nil, "reject conflicting title")
+        var chromeCG1 = entry; chromeCG1[kCGWindowName as String] = "scratchpad - Colab"; chromeCG1[kCGWindowNumber as String] = NSNumber(value: 701)
+        var chromeCG2 = entry; chromeCG2[kCGWindowName as String] = "Design Reference"; chromeCG2[kCGWindowNumber as String] = NSNumber(value: 702)
+        check(WindowCatalog.match(pid: 123, title: "scratchpad - Colab - Google Chrome", frame: rect, descriptions: [chromeCG1, chromeCG2])?.index == 0,
+              "compatible suffix title matches Chrome CG window even at identical frame")
 
         var helperSurface = entry
         helperSurface[kCGWindowLayer as String] = NSNumber(value: 3)
@@ -449,6 +475,24 @@ enum SelfTest {
               "clean preferences register expected layout and shortcut defaults")
         check(!prefsA.previewFocusedWindow && prefsA.displayDelay == 100,
               "preview defaults off with one hundred millisecond display delay")
+        let arrows = KeyboardController()
+        var moved = 0
+        arrows.onClipboardArrow = { moved += $0; return true }
+        let down = CGEvent(keyboardEventSource: nil, virtualKey: 125, keyDown: true)!
+        down.flags = []
+        check(arrows.handle(.keyDown, down) && moved == 1, "clipboard accepts plain down without Fn flags")
+        check(arrows.handle(.keyUp, down), "clipboard swallows corresponding arrow release")
+        down.flags = .maskShift
+        check(!arrows.handle(.keyDown, down) && moved == 1, "modified arrows stay with original app")
+        arrows.onClipboardArrow = { _ in false }
+        down.flags = []
+        check(!arrows.handle(.keyDown, down), "ordinary arrow stays with original app when panel closed")
+        ClipboardSelfTest.run { ok, message in check(ok, message) }
+        check(prefsA.clipboardEnabled && prefsA.clipboardPaste && prefsA.clipboardLifetime == 28800,
+              "clipboard defaults to eight hours")
+        prefsA.clipboardRetention = "30m"
+        prefsA.clipboardEnabled = false
+        prefsA.clipboardPaste = false
         prefsA.displayDelay = -20
         check(prefsA.displayDelay == 0, "negative display delay clamps to zero")
         prefsA.displayDelay = 550
@@ -472,6 +516,8 @@ enum SelfTest {
             let first = try JSONSerialization.jsonObject(with: exported) as? NSDictionary
             let second = try JSONSerialization.jsonObject(with: exportedAgain) as? NSDictionary
             check(first == second, "JSON import/export round trip preserves all preference values")
+            check(!prefsB.clipboardEnabled && !prefsB.clipboardPaste && prefsB.clipboardLifetime == 1800,
+                  "clipboard preferences survive transfer")
             check(prefsB.previewFocusedWindow && prefsB.displayDelay == 230,
                   "JSON transfer preserves preview boolean and integer display delay")
             check(prefsB.shortcutMode == "command" && prefsB.releaseBehavior == "search" && prefsB.groupByApp && prefsB.includeWindowlessApps,
@@ -501,7 +547,7 @@ enum SelfTest {
             fputs("FAILED: \(failed) of \(passed + failed) checks. No system events posted; temporary preferences removed.\n", stderr)
             exit(1)
         }
-        print("PASS: \(passed) checks (shortcut lifecycle/search/actions, layout/navigation/bounds, window ordering, capture geometry, settings transfer). No system events posted; temporary preferences removed.")
+        print("PASS: \(passed) checks (shortcut lifecycle/search/actions, layout/navigation/bounds, window ordering, capture geometry, settings transfer, private clipboard). No system events posted; temporary preferences removed.")
         NSApp.terminate(nil)
     }
 }
