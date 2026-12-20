@@ -469,10 +469,20 @@ final class SettingsController: NSObject, NSWindowDelegate, NSTextViewDelegate {
     }
 
     private func selectPage(_ page: Page) {
+        let shouldAnimate = !document.subviews.isEmpty && selectedPage != page &&
+            !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         selectedPage = page
         pageTitle.stringValue = page.title
         pageSubtitle.stringValue = page.subtitle
         for (key, button) in navigationButtons { button.isSelected = key == page }
+        if shouldAnimate {
+            scrollView.contentView.wantsLayer = true
+            let fade = CATransition()
+            fade.type = .fade
+            fade.duration = 0.15
+            fade.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            scrollView.contentView.layer?.add(fade, forKey: "settingsPageFade")
+        }
         NSLayoutConstraint.deactivate(currentPageConstraints)
         document.subviews.forEach { $0.removeFromSuperview() }
         guard let content = pages[page] else { return }
@@ -835,6 +845,7 @@ private final class SettingsSidebarButton: NSButton {
 private final class SettingsStyleCardsView: NSView {
     private let preferences: AppPreferences
     private let onSelect: (String) -> Void
+    private var pressedIndex: Int?
     private let styles: [(id: String, title: String)] = [
         ("thumbnails", "缩略图"),
         ("icons", "应用图标"),
@@ -857,19 +868,49 @@ private final class SettingsStyleCardsView: NSView {
 
     override func mouseDown(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
-        for index in 0..<styles.count where cardRect(at: index).contains(point) {
-            onSelect(styles[index].id)
-            needsDisplay = true
-            return
+        guard let hit = (0..<styles.count).first(where: { cardRect(at: $0).contains(point) }) else {
+            super.mouseDown(with: event); return
         }
-        super.mouseDown(with: event)
+        pressedIndex = hit
+        needsDisplay = true
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let active = pressedIndex else { return }
+        let point = convert(event.locationInWindow, from: nil)
+        let inside = cardRect(at: active).contains(point)
+        if !inside {
+            pressedIndex = nil
+            needsDisplay = true
+        }
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        let active = pressedIndex
+        pressedIndex = nil
+        needsDisplay = true
+        if let active, cardRect(at: active).contains(point) {
+            if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+                wantsLayer = true
+                let pulse = CATransition()
+                pulse.type = .fade
+                pulse.duration = 0.16
+                pulse.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                layer?.add(pulse, forKey: "styleCardSelect")
+            }
+            onSelect(styles[active].id)
+            needsDisplay = true
+        }
     }
 
     override func draw(_ dirtyRect: NSRect) {
         let isDark = preferences.appearanceTheme == "dark" ||
             (preferences.appearanceTheme == "system" && effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua)
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         for (index, item) in styles.enumerated() {
-            let rect = cardRect(at: index)
+            let baseRect = cardRect(at: index)
+            let rect = (!reduceMotion && pressedIndex == index) ? baseRect.insetBy(dx: 2.5, dy: 2.0) : baseRect
             let selected = preferences.appearanceStyle == item.id
             let cardPath = NSBezierPath(roundedRect: rect.insetBy(dx: 0.75, dy: 0.75), xRadius: 12, yRadius: 12)
             (isDark ? NSColor(calibratedWhite: selected ? 0.19 : 0.14, alpha: 1)

@@ -45,7 +45,9 @@ struct ClipboardView: View {
     @ObservedObject var model: ClipboardViewModel
     @State private var hovering: UUID?
     @State private var confirming = false
+    @Namespace private var clipboardNamespace
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var opaque
 
     private var isDark: Bool { colorScheme == .dark }
@@ -173,9 +175,8 @@ struct ClipboardView: View {
         let active = model.category == category
         let foreground: Color = active ? (isDark ? Color.black.opacity(0.88) : .primary) : .secondary
         let badgeFill: Color = active ? Color.black.opacity(isDark ? 0.12 : 0.08) : Color.primary.opacity(0.08)
-        let fill: Color = active ? Color.white.opacity(0.93) : (isDark ? Color.white.opacity(0.05) : Color.black.opacity(0.04))
+        let inactiveFill: Color = isDark ? Color.white.opacity(0.05) : Color.black.opacity(0.04)
         let border: Color = active ? .clear : (isDark ? Color.white.opacity(0.10) : Color.black.opacity(0.07))
-        let shadowColor: Color = active ? Color.black.opacity(isDark ? 0.20 : 0.08) : .clear
         return Button { model.onCategory(category) } label: {
             HStack(spacing: 4) {
                 Text(category.label)
@@ -192,11 +193,22 @@ struct ClipboardView: View {
             .foregroundStyle(foreground)
             .padding(.horizontal, 10)
             .frame(height: 24)
-            .background(Capsule(style: .continuous).fill(fill))
-            .overlay(Capsule(style: .continuous).strokeBorder(border, lineWidth: 0.5))
-            .shadow(color: shadowColor, radius: 2, y: 1)
+            .background {
+                if active {
+                    Capsule(style: .continuous)
+                        .fill(Color.white.opacity(0.93))
+                        .shadow(color: Color.black.opacity(isDark ? 0.20 : 0.08), radius: 2, y: 1)
+                        .matchedGeometryEffect(id: "clipboardCategoryPill", in: clipboardNamespace)
+                } else {
+                    Capsule(style: .continuous)
+                        .fill(inactiveFill)
+                        .overlay(Capsule(style: .continuous).strokeBorder(border, lineWidth: 0.5))
+                }
+            }
             .contentShape(Capsule())
-        }.buttonStyle(.plain)
+        }
+        .buttonStyle(.plain)
+        .animation(reduceMotion ? nil : .spring(duration: 0.24, bounce: 0.16), value: model.category)
     }
 
     private var emptyState: some View {
@@ -220,9 +232,15 @@ struct ClipboardView: View {
             ScrollView {
                 LazyVStack(spacing: 4) {
                     ForEach(model.results) { entry in
-                        row(entry).id(entry.id)
+                        row(entry)
+                            .id(entry.id)
+                            .transition(reduceMotion ? .identity : .asymmetric(
+                                insertion: .opacity,
+                                removal: .opacity.combined(with: .scale(scale: 0.95))
+                            ))
                     }
                 }
+                .animation(reduceMotion ? nil : .spring(duration: 0.22, bounce: 0.12), value: model.results.map(\.id))
                 .padding(10)
             }
             .onChange(of: model.selected) { _, target in
@@ -297,11 +315,14 @@ struct ClipboardView: View {
             .background {
                 if selected {
                     SwitcherSelectionBackdrop(cornerRadius: 11, isDark: isDark, selected: true)
+                        .matchedGeometryEffect(id: "clipboardSelectedRow", in: clipboardNamespace)
                 } else if hovered {
                     RoundedRectangle(cornerRadius: 11, style: .continuous)
                         .fill(isDark ? Color.white.opacity(0.05) : Color.black.opacity(0.04))
                 }
             }
+            .animation(reduceMotion ? nil : .interpolatingSpring(stiffness: 420, damping: 30), value: model.selected)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: hovered)
             .contentShape(RoundedRectangle(cornerRadius: 11))
         }
         .buttonStyle(.plain)
@@ -350,7 +371,10 @@ struct ClipboardView: View {
                     previewContent(for: entry)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(14)
+                        .id(entry.id)
+                        .transition(reduceMotion ? .identity : .opacity.combined(with: .offset(y: 4)))
                 }
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: entry.id)
                 .background(
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
                         .fill(isDark ? Color.black.opacity(0.28) : Color.white.opacity(0.55))

@@ -696,6 +696,7 @@ final class SearchInputField: NSTextField {
 
 private struct WindowOverlayView: View {
     @ObservedObject var model: OverlayModel
+    @Namespace private var chromeNamespace
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
@@ -837,13 +838,18 @@ private struct WindowOverlayView: View {
                                         : Color.secondary)
                 .padding(.horizontal, 10)
                 .frame(height: 22)
-                .background(
-                    Capsule(style: .continuous)
-                        .fill(active ? (model.isDark ? Color.white.opacity(0.92) : Color.white.opacity(0.92)) : Color.clear)
-                )
-                .shadow(color: active ? Color.black.opacity(model.isDark ? 0.18 : 0.08) : .clear, radius: 2, y: 1)
+                .background {
+                    if active {
+                        Capsule(style: .continuous)
+                            .fill(Color.white.opacity(0.92))
+                            .shadow(color: Color.black.opacity(model.isDark ? 0.18 : 0.08), radius: 2, y: 1)
+                            .matchedGeometryEffect(id: "activeScopePill", in: chromeNamespace)
+                    }
+                }
                 .contentShape(Capsule())
-        }.buttonStyle(.plain)
+        }
+        .buttonStyle(.plain)
+        .animation(reduceMotion ? nil : .spring(duration: 0.24, bounce: 0.16), value: model.activeScope)
     }
 
     private func styleIcon(_ symbol: String, id: String, help: String) -> some View {
@@ -853,15 +859,19 @@ private struct WindowOverlayView: View {
                 .font(.system(size: 11.5, weight: active ? .semibold : .regular))
                 .foregroundStyle(active ? .primary : .secondary)
                 .frame(width: 24, height: 22)
-                .background(
-                    RoundedRectangle(cornerRadius: 5.5, style: .continuous)
-                        .fill(active ? (model.isDark ? Color.white.opacity(0.16) : Color.white.opacity(0.85)) : Color.clear)
-                )
+                .background {
+                    if active {
+                        RoundedRectangle(cornerRadius: 5.5, style: .continuous)
+                            .fill(model.isDark ? Color.white.opacity(0.16) : Color.white.opacity(0.85))
+                            .matchedGeometryEffect(id: "activeStyleIcon", in: chromeNamespace)
+                    }
+                }
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .help(help)
         .accessibilityLabel(help)
+        .animation(reduceMotion ? nil : .spring(duration: 0.24, bounce: 0.16), value: model.style)
     }
 
     private var thumbnailFooterBar: some View {
@@ -998,16 +1008,18 @@ private struct WindowOverlayView: View {
                                            value: model.selected)
                                 .id(selectionLayoutID)
                         }
-                        ForEach(model.layout.tiles, id: \.index) { tile in
-                            if model.windows.indices.contains(tile.index) {
-                                WindowTile(model: model, tile: tile, window: model.windows[tile.index])
-                                    .frame(width: tile.frame.width, height: tile.frame.height)
-                                    .position(x: tile.frame.midX, y: tile.frame.midY)
-                                    .id(tile.index)
-                            }
+                        ForEach(model.layout.tiles.compactMap { tile -> (tile: OverlayTile, window: WindowRecord)? in
+                            model.windows.indices.contains(tile.index) ? (tile, model.windows[tile.index]) : nil
+                        }, id: \.window.id) { item in
+                            WindowTile(model: model, tile: item.tile, window: item.window)
+                                .frame(width: item.tile.frame.width, height: item.tile.frame.height)
+                                .position(x: item.tile.frame.midX, y: item.tile.frame.midY)
+                                .transition(reduceMotion ? .identity : .opacity.combined(with: .scale(scale: 0.94)))
+                                .id(item.tile.index)
                         }
                     }
                 }
+                .animation(reduceMotion ? nil : .spring(duration: 0.22, bounce: 0.12), value: model.windows.map(\.id))
                 .frame(width: model.layout.contentSize.width, height: model.layout.contentSize.height)
             }
             .scrollIndicators(model.layout.contentSize.height > model.layout.viewportHeight ? .automatic : .hidden)
@@ -1033,6 +1045,7 @@ private struct WindowTile: View {
     @ObservedObject var model: OverlayModel
     let tile: OverlayTile
     @State private var hovering = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let window: WindowRecord
     private var selected: Bool { model.selected == tile.index }
     private var layout: OverlayLayout { model.layout }
@@ -1064,8 +1077,11 @@ private struct WindowTile: View {
                 .padding(.trailing, layout.edgeInset + 6)
                 .padding(.top, layout.edgeInset + max(layout.iconSize, ceil(layout.fontSize * 1.3)) + 10)
                 .frame(width: tile.frame.width, alignment: .trailing)
+                .transition(reduceMotion ? .identity : .opacity.combined(with: .offset(y: -4)))
             }
         }
+        .animation(reduceMotion ? nil : .spring(duration: 0.20, bounce: 0.14), value: selected)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: hovering)
         .onHover { inside in
             hovering = inside
             if inside { model.hover?(tile.index) }
@@ -1086,12 +1102,14 @@ private struct WindowTile: View {
             VStack(spacing: 10) {
                 ZStack(alignment: .bottom) {
                     appIcon(size: layout.iconSize)
+                        .scaleEffect(!reduceMotion && selected ? 1.045 : 1.0)
                         .frame(width: tile.frame.width, height: layout.iconSize + layout.edgeInset * 2)
                     if selected {
                         Circle()
                             .fill(model.isDark ? Color.white.opacity(0.75) : Color.black.opacity(0.45))
                             .frame(width: 4, height: 4)
                             .padding(.bottom, 2)
+                            .transition(reduceMotion ? .identity : .scale(scale: 0.3).combined(with: .opacity))
                     }
                 }
                 Text(displayTitle)
@@ -1121,11 +1139,13 @@ private struct WindowTile: View {
                 statusIcons
                 if selected {
                     KeycapBadge(text: "↵ 切换", isDark: model.isDark, size: 10, highlighted: true)
+                        .transition(reduceMotion ? .identity : .opacity.combined(with: .scale(scale: 0.92)))
                 } else if hovering && model.showWindowControls {
                     HStack(spacing: 3) {
                         KeycapBadge(text: "W", isDark: model.isDark, size: 10)
                         KeycapBadge(text: "M", isDark: model.isDark, size: 10)
                     }
+                    .transition(reduceMotion ? .identity : .opacity)
                 }
             }
             .padding(.horizontal, layout.edgeInset + 5)
@@ -1143,6 +1163,7 @@ private struct WindowTile: View {
                 }
                 .frame(height: max(layout.iconSize, ceil(layout.fontSize * 1.3)))
                 thumbnail
+                    .scaleEffect(!reduceMotion && selected ? 1.015 : 1.0)
                     .frame(width: tile.frame.width - layout.edgeInset * 2,
                            height: max(0, tile.frame.height - layout.edgeInset * 2 - max(layout.iconSize, ceil(layout.fontSize * 1.3)) - 6),
                            alignment: .top)
@@ -1152,20 +1173,25 @@ private struct WindowTile: View {
     }
 
     @ViewBuilder private var thumbnail: some View {
-        if model.showThumbnails, let image = window.thumbnail {
-            Image(nsImage: image).resizable().aspectRatio(contentMode: .fit)
-                .frame(width: tile.previewSize.width, height: tile.previewSize.height)
-                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .strokeBorder(model.isDark ? Color.white.opacity(0.12) : Color.black.opacity(0.08), lineWidth: 0.6)
-                )
-                .shadow(color: .black.opacity(model.isDark ? 0.35 : 0.16), radius: 4, y: 2)
-        } else {
-            appIcon(size: min(82, tile.previewSize.width, tile.previewSize.height))
-                .opacity(window.isHidden ? 0.5 : 0.85)
-                .frame(width: tile.previewSize.width, height: tile.previewSize.height)
+        ZStack {
+            if model.showThumbnails, let image = window.thumbnail {
+                Image(nsImage: image).resizable().aspectRatio(contentMode: .fit)
+                    .frame(width: tile.previewSize.width, height: tile.previewSize.height)
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .strokeBorder(model.isDark ? Color.white.opacity(0.12) : Color.black.opacity(0.08), lineWidth: 0.6)
+                    )
+                    .shadow(color: .black.opacity(model.isDark ? 0.35 : 0.16), radius: 4, y: 2)
+                    .transition(.opacity)
+            } else {
+                appIcon(size: min(82, tile.previewSize.width, tile.previewSize.height))
+                    .opacity(window.isHidden ? 0.5 : 0.85)
+                    .frame(width: tile.previewSize.width, height: tile.previewSize.height)
+                    .transition(.opacity)
+            }
         }
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: window.thumbnail != nil)
     }
 
     private var quickActionControls: [WindowAction] {

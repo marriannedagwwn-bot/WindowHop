@@ -30,19 +30,49 @@ final class SelectionPreviewController {
             self.imageView = imageView
         }
         guard let panel else { return }
+        let wasVisible = panel.isVisible
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         let primaryTop = NSScreen.screens.first?.frame.maxY ?? screen.frame.maxY
         let frame = SelectionPreviewLayout.frame(quartzFrame: quartzFrame, imageSize: image.size,
             primaryScreenTop: primaryTop, screenVisibleFrame: screen.visibleFrame)
+        if wasVisible && !reduceMotion && imageView?.image !== image {
+            let fade = CATransition()
+            fade.type = .fade
+            fade.duration = 0.12
+            fade.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            imageView?.layer?.add(fade, forKey: "previewCrossfade")
+        }
         imageView?.image = image
-        panel.setFrame(frame, display: true)
+        if wasVisible && !reduceMotion && panel.frame != frame {
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0.14
+                context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                panel.animator().setFrame(frame, display: true)
+            }
+        } else {
+            panel.setFrame(frame, display: true)
+        }
         imageView?.frame = NSRect(origin: .zero, size: frame.size)
         // Never make this panel key. Its lower level also keeps the chooser and
         // any open context menu above the magnified image.
-        panel.order(.below, relativeTo: chooser.windowNumber)
+        if !wasVisible && !reduceMotion {
+            panel.alphaValue = 0
+            panel.order(.below, relativeTo: chooser.windowNumber)
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0.15
+                context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                panel.animator().alphaValue = 1
+            }
+        } else {
+            panel.alphaValue = 1
+            panel.order(.below, relativeTo: chooser.windowNumber)
+        }
     }
 
     func hide() {
+        imageView?.layer?.removeAllAnimations()
         panel?.orderOut(nil)
+        panel?.alphaValue = 1
         imageView?.image = nil
     }
 
