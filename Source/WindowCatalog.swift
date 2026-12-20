@@ -627,6 +627,7 @@ final class ThumbnailLoader {
                 }
             }
             if restoredFromCache { changed() }
+            let captureScale: CGFloat = highResolution ? max(1, NSScreen.screens.map(\.backingScaleFactor).max() ?? 2) : 1
             do {
                 let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: false)
                 for window in orderedWindows {
@@ -635,13 +636,14 @@ final class ThumbnailLoader {
                           let source = content.windows.first(where: { $0.windowID == id && $0.owningApplication?.processID == window.pid }) else { continue }
                     let filter = SCContentFilter(desktopIndependentWindow: source)
                     let config = SCStreamConfiguration()
-                    let size = Self.captureSize(for: window.frame.size, highResolution: highResolution)
+                    let size = Self.captureSize(for: window.frame.size, highResolution: highResolution, scaleFactor: captureScale)
                     config.width = size.width; config.height = size.height
                     config.showsCursor = false; config.captureResolution = .best
                     config.ignoreShadowsSingleWindow = true
                     if let cg = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config) {
                         if Task.isCancelled { return }
-                        let image = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
+                        let image = NSImage(cgImage: cg, size: NSSize(width: CGFloat(cg.width) / captureScale,
+                                                                      height: CGFloat(cg.height) / captureScale))
                         window.thumbnail = image
                         cache[window.id] = CachedThumbnail(image: image, windowID: id,
                             frame: window.frame, title: window.title, date: Date())
@@ -655,10 +657,13 @@ final class ThumbnailLoader {
         }
     }
 
-    static func captureSize(for size: NSSize, highResolution: Bool = false) -> (width: Int, height: Int) {
-        let width = size.width.isFinite ? max(1, size.width) : 1
-        let height = size.height.isFinite ? max(1, size.height) : 1
-        let scale = min(1, (highResolution ? 1440 : 720) / width, (highResolution ? 960 : 480) / height)
+    static func captureSize(for size: NSSize, highResolution: Bool = false, scaleFactor: CGFloat = 1) -> (width: Int, height: Int) {
+        let factor = scaleFactor.isFinite ? max(1, min(3, scaleFactor)) : 1
+        let width = (size.width.isFinite ? max(1, size.width) : 1) * factor
+        let height = (size.height.isFinite ? max(1, size.height) : 1) * factor
+        let maxWidth = (highResolution ? 1440 : 720) * factor
+        let maxHeight = (highResolution ? 960 : 480) * factor
+        let scale = min(1, maxWidth / width, maxHeight / height)
         return (max(2, Int((width * scale).rounded())), max(2, Int((height * scale).rounded())))
     }
 }

@@ -331,6 +331,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
                 guard let self, token == self.generation else { return }
                 self.overlay.releaseToSelect = self.keyboard.usesModifierRelease
+                self.overlay.frontmostWindowID = result.first(where: {
+                    $0.pid == self.sessionPID && !$0.isMinimized && !$0.isHidden
+                })?.id
                 self.overlay.show(windows: result, selected: self.selected)
                 if self.pendingSearch { self.enterSearch() }
                 self.loadThumbnails(token: token)

@@ -440,6 +440,9 @@ enum SelfTest {
               "high resolution portrait capture preserves aspect ratio within 1440 by 960 bounds")
         check(highLandscape.width == 1440 && highLandscape.height == 720,
               "high resolution landscape capture preserves aspect ratio within 1440 by 960 bounds")
+        let retinaHigh = ThumbnailLoader.captureSize(for: NSSize(width: 1440, height: 900), highResolution: true, scaleFactor: 2)
+        check(retinaHigh.width == 2880 && retinaHigh.height == 1800,
+              "Retina high resolution preview capture scales bounds by display backing factor")
         for invalidSize in [CGSize(width: CGFloat.nan, height: CGFloat.infinity),
                             CGSize(width: CGFloat.infinity, height: CGFloat.nan)] {
             for highResolution in [false, true] {

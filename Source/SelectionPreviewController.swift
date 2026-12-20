@@ -1,10 +1,12 @@
 import AppKit
+import QuartzCore
 
 /// Read-only magnification of the captured image. It never focuses or operates
 /// the real window, and cannot intercept the switcher's mouse or keyboard input.
 final class SelectionPreviewController {
     private var panel: SelectionPreviewPanel?
-    private var imageView: NSImageView?
+    private var contentLayer: CALayer?
+    private weak var lastImage: NSImage?
 
     func show(image: NSImage, quartzFrame: CGRect, screen: NSScreen, below chooser: NSPanel) {
         if panel == nil {
@@ -17,66 +19,65 @@ final class SelectionPreviewController {
             preview.ignoresMouseEvents = true
             preview.hidesOnDeactivate = false
             preview.isReleasedWhenClosed = false
+            preview.animationBehavior = .none
             preview.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
-            let imageView = NSImageView(frame: .zero)
-            imageView.imageScaling = .scaleProportionallyUpOrDown
-            imageView.imageAlignment = .alignCenter
-            imageView.wantsLayer = true
-            imageView.layer?.cornerRadius = 7
-            imageView.layer?.masksToBounds = true
-            imageView.setAccessibilityElement(false)
-            preview.contentView = imageView
+            let root = NSView(frame: .zero)
+            root.wantsLayer = true
+            let layer = CALayer()
+            layer.cornerRadius = 7
+            layer.masksToBounds = true
+            layer.contentsGravity = .resizeAspect
+            root.layer = layer
+            root.setAccessibilityElement(false)
+            preview.contentView = root
             panel = preview
-            self.imageView = imageView
+            contentLayer = layer
         }
-        guard let panel else { return }
-        let wasVisible = panel.isVisible
+        guard let panel, let layer = contentLayer else { return }
         let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         let primaryTop = NSScreen.screens.first?.frame.maxY ?? screen.frame.maxY
         let frame = SelectionPreviewLayout.frame(quartzFrame: quartzFrame, imageSize: image.size,
             primaryScreenTop: primaryTop, screenVisibleFrame: screen.visibleFrame)
-        if wasVisible && !reduceMotion && imageView?.image !== image {
-            let fade = CATransition()
-            fade.type = .fade
-            fade.duration = 0.12
+        let imageChanged = lastImage !== image
+        let frameChanged = panel.frame != frame
+        let needsFade = !reduceMotion && (!panel.isVisible || imageChanged)
+        lastImage = image
+
+        // Place the window instantaneously without AppKit's CPU-bound setFrame
+        // animation loop, then run a lightweight GPU-composited opacity fade.
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        if frameChanged {
+            panel.setFrame(frame, display: false)
+            panel.contentView?.frame = NSRect(origin: .zero, size: frame.size)
+            panel.invalidateShadow()
+        }
+        layer.contentsScale = screen.backingScaleFactor
+        layer.contents = image.cgImage(forProposedRect: nil, context: nil, hints: nil) ?? image
+        layer.opacity = 1
+        CATransaction.commit()
+
+        panel.alphaValue = 1
+        panel.order(.below, relativeTo: chooser.windowNumber)
+
+        if needsFade {
+            let fade = CABasicAnimation(keyPath: "opacity")
+            fade.fromValue = 0.25
+            fade.toValue = 1.0
+            fade.duration = 0.11
             fade.timingFunction = CAMediaTimingFunction(name: .easeOut)
-            imageView?.layer?.add(fade, forKey: "previewCrossfade")
-        }
-        imageView?.image = image
-        if wasVisible && !reduceMotion && panel.frame != frame {
-            NSAnimationContext.runAnimationGroup { context in
-                context.duration = 0.14
-                context.timingFunction = CAMediaTimingFunction(name: .easeOut)
-                panel.animator().setFrame(frame, display: true)
-            }
-        } else {
-            panel.setFrame(frame, display: true)
-        }
-        imageView?.frame = NSRect(origin: .zero, size: frame.size)
-        // Never make this panel key. Its lower level also keeps the chooser and
-        // any open context menu above the magnified image.
-        if !wasVisible && !reduceMotion {
-            panel.alphaValue = 0
-            panel.order(.below, relativeTo: chooser.windowNumber)
-            NSAnimationContext.runAnimationGroup { context in
-                context.duration = 0.15
-                context.timingFunction = CAMediaTimingFunction(name: .easeOut)
-                panel.animator().alphaValue = 1
-            }
-        } else {
-            panel.alphaValue = 1
-            panel.order(.below, relativeTo: chooser.windowNumber)
+            layer.add(fade, forKey: "previewOpacity")
         }
     }
 
     func hide() {
-        imageView?.layer?.removeAllAnimations()
+        contentLayer?.removeAllAnimations()
+        contentLayer?.contents = nil
+        lastImage = nil
         panel?.orderOut(nil)
-        panel?.alphaValue = 1
-        imageView?.image = nil
     }
 
-    deinit { imageView?.image = nil }
+    deinit { contentLayer?.contents = nil }
 }
 
 private final class SelectionPreviewPanel: NSPanel {

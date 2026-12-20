@@ -17,6 +17,7 @@ final class OverlayController {
     var shortcutLabel = "⌃ ⌥ Tab"
     var releaseToSelect = true
     var presentationScreen: NSScreen?
+    var frontmostWindowID: String?
     var isVisible: Bool { panel?.isVisible == true }
     var columnCount: Int { model.layout.columns }
     var positions: [CGRect] { model.layout.tiles.map(\.frame) }
@@ -272,11 +273,13 @@ final class OverlayController {
 
     private func updateSelectionPreview() {
         guard previewFocusedWindow, !model.isDemo, let panel, panel.isVisible,
-              model.windows.indices.contains(model.selected),
-              let image = model.windows[model.selected].thumbnail else {
+              model.windows.indices.contains(model.selected) else {
             selectionPreview.hide(); return
         }
         let window = model.windows[model.selected]
+        guard window.id != frontmostWindowID, let image = window.thumbnail else {
+            selectionPreview.hide(); return
+        }
         let screen = presentationScreen ?? panel.screen ?? preferredScreen(windows: model.windows)
         selectionPreview.show(image: image, quartzFrame: window.frame, screen: screen, below: panel)
     }
